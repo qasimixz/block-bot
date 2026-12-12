@@ -1,0 +1,11 @@
+﻿venv/
+__pycache__/
+*.pyc
+app_log.txt
+license.key
+# signing key must never be committed
+*.pem
+BlockBot_keys/
+*.mp4
+*.mov
+*.mkv
