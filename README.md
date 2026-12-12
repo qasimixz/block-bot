@@ -8,7 +8,18 @@ Plays Block Party practice games on your iPhone from the PC. It uses the same ph
 link as the Space Man bot (pymobiledevice3 11.65.0, admin tunnel, `screen_server.py`)
 and shares that bot's Python environment, so no extra install is needed on this PC.
 
-## Play
+## Download (no Python needed)
+**[Download BlockBot-windows.zip](https://github.com/qasimixz/block-bot/releases/latest/download/BlockBot-windows.zip)** (about 150 MB). It has its own Python and libraries inside, so there is nothing else to install except Apple's driver.
+
+1. Install **Apple Devices** from the Microsoft Store (the iPhone USB driver).
+2. Unzip the download (right-click > Extract All). Don't run it from inside the zip.
+3. Double-click **Start Block Bot.bat**. If Windows says "Windows protected your PC", click **More info > Run anyway**.
+4. The first time, it shows your **Machine ID**. Send it to whoever gave you the bot to get a `BB1-...` key and paste it in.
+5. Plug in the iPhone (unlocked, Trust tapped, Developer Mode on, iOS 27+), press **Begin** and approve the Windows admin prompt (it starts the iPhone link).
+
+Words mode needs your own word list at `bot\words\sowpods.txt` (see below). The zip is built with `tools\build_portable.ps1`.
+
+## Play (from source, with the Python install)
 1. Plug in the iPhone, unlock it, and set Auto-Lock to Never (a locked phone drops the screen link).
 2. Double-click `start.bat` (accept the admin prompt if it shows one).
 3. Press **Begin**, then open a game. It plays whatever board is on screen. From the Triumph lobby's Practice tab it starts the game for you.

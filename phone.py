@@ -29,11 +29,6 @@ HOST = "127.0.0.1"
 PORT = 8080
 
 
-def _pmd3_exe() -> str:
-    exe = os.path.join(os.path.dirname(sys.executable), "pymobiledevice3.exe")
-    return exe if os.path.exists(exe) else "pymobiledevice3"
-
-
 # ----------------------------------------------------------------------
 # Stream decoding
 # ----------------------------------------------------------------------
@@ -202,10 +197,15 @@ class Phone:
             if not udids:
                 raise RuntimeError("phone not plugged in - waiting for it")
         if not udids:
-            exe = os.path.realpath(_pmd3_exe())
+            # run it as `python.exe -m pymobiledevice3`: python.exe is signed (Smart App
+            # Control blocks the unsigned pymobiledevice3.exe launcher) and it also works
+            # in the no-install download, which has no pymobiledevice3.exe at all.
+            exe = sys.executable
+            if exe.lower().endswith("pythonw.exe"):
+                exe = exe[:-len("pythonw.exe")] + "python.exe"
             self.log("starting the admin tunnel - approve the Windows admin prompt")
             import ctypes
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, "remote tunneld", None, 7)
+            ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, "-m pymobiledevice3 remote tunneld", None, 7)
             t0 = time.monotonic()
             while not udids and time.monotonic() - t0 < timeout:
                 time.sleep(1)
