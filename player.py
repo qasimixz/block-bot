@@ -121,7 +121,10 @@ class Player:
         self.practice = False             # this game was started from Triumph's Practice tab
         self.lobby_t = None               # last time the Practice lobby was on screen
         self.away_t = None                # first non-lobby, non-board screen after it
-        self.tri_level = 0                # practice speed: 0 = 0.03 s between drops, 1 = 0.12 s, 2 = wait for each drop
+        # practice speed (12-12): 0 = quickest (0.12 s swipes, no extra wait for a tray already read
+        # settled), 1 = the v1.1.0 pace, 2 = 0.12 s between pieces, 3 = wait for each drop.
+        # A tray that doesn't land as planned steps one level slower (_tri_slower).
+        self.tri_level = 0
 
     # ------------------------------------------------------------------
     def _read(self) -> V.State:
@@ -281,7 +284,9 @@ class Player:
         elif V.L.name in ("blue8", "dark8", "purple6"):   # (dark8 / purple6 measured at the same 0.3 s swipe)
             dur = 0.30 + 0.20 * self.slow          # measured: 0.3 s swipes land within 8 px, faster ones scatter
         else:
-            dur = n * (0.016 if V.L.name == "triumph" else 0.018 + 0.027 * self.slow)
+            # Triumph Practice at the quickest level: 0.12 s swipes (a miss steps back to 0.16 s)
+            tri = 0.012 if (self.practice and self.tri_level == 0 and self.slow == 0) else 0.016
+            dur = n * (tri if V.L.name == "triumph" else 0.018 + 0.027 * self.slow)
         t0 = time.perf_counter()
         while True:
             t = min(1.0, (time.perf_counter() - t0) / dur)
@@ -526,7 +531,9 @@ class Player:
         for attempt in range(3):
             if trusted:
                 # let a trailing piece catch up with the finger before letting go
-                time.sleep(0.06 if L.name == "space6" else 0.15 if L.name in ("blue8", "dark8", "purple6") else 0.07 if L.name in V.FIXED else 0.2)
+                time.sleep(0.04 if (L.name == "triumph" and self.practice and self.tri_level == 0)
+                           else 0.06 if L.name == "space6" else 0.15 if L.name in ("blue8", "dark8", "purple6")
+                           else 0.07 if L.name in V.FIXED else 0.2)
                 break
             seen = self._settled(base, piece, (cx, cy))
             if seen is None:
@@ -553,10 +560,10 @@ class Player:
 
     def _tri_slower(self, n_plan: int) -> None:
         """Triumph Practice: a tray of 2+ pieces didn't land as planned - go one level safer."""
-        if V.L.name == "triumph" and n_plan > 1 and self.tri_level < 2 and self.moves_at_tray > 0:
+        if V.L.name == "triumph" and self.tri_level < 3 and self.moves_at_tray > 0 and (n_plan > 1 or self.tri_level == 0):
             self.tri_level += 1
-            self.log(f"  a piece didn't land right - practice speed level {self.tri_level} "
-                     f"({'0.12 s between pieces' if self.tri_level == 1 else 'waiting for every drop'})")
+            what = {1: "normal swipes and tray waits", 2: "0.12 s between pieces", 3: "waiting for every drop"}
+            self.log(f"  a piece didn't land right - practice speed level {self.tri_level} ({what[self.tri_level]})")
 
     @staticmethod
     def _nx(x: float) -> int:
@@ -575,6 +582,7 @@ class Player:
         fast = V.L.name in V.FIXED
         # the check after the last tray already read a settled board: reuse it
         st, self.next_state = self.next_state, None
+        settled = st is not None                       # already read as steady after the last tray
         if st is None:
             st = self.stable_state(hold=0.06 if fast else 0.12)
         if st is None:
@@ -597,7 +605,10 @@ class Player:
             tray = tuple((p.slot, p.cells) for p in st.pieces)
         self.tray_emptied = False
         # (a tray that changed because the bot just turned a piece isn't a new tray)
-        if len(st.pieces) >= 2 and tray != self.last_tray and self.rot_last is None:
+        tri_quick = V.L.name == "triumph" and self.practice and self.tri_level == 0 and settled
+        if len(st.pieces) >= 2 and tray != self.last_tray and self.rot_last is None and not tri_quick:
+            # (Triumph Practice at the quickest level skips this: the reading left over from the
+            # last tray already held steady with the new pieces in it)
             time.sleep(self.tray_wait if fast else 0.15)
             st = self.stable_state(hold=0.05 if fast else 0.08, expect=solver.to_bits(st.board)) or st
         T.append(time.monotonic())
@@ -718,8 +729,8 @@ class Player:
                 # Triumph Practice: the next piece goes after a short gap; a line clear (the game
                 # ignores drags while it plays) or speed level 2 waits for the board to show the drop.
                 # A tray whose pieces didn't land right steps one level slower (_tri_slower).
-                if not n and self.tri_level < 2:
-                    time.sleep(0.12 if self.tri_level else 0.0)
+                if not n and self.tri_level < 3:
+                    time.sleep(0.12 if self.tri_level == 2 else 0.0)
                 else:
                     t_end = time.monotonic() + 1.2
                     while time.monotonic() < t_end and self.running:
@@ -727,7 +738,7 @@ class Player:
                         if s.in_game and not s.unsure and solver.to_bits(s.board) == board:
                             break
                         time.sleep(0.02)
-                    time.sleep(0.05)
+                    time.sleep(0.03 if self.tri_level == 0 else 0.05)
             elif n and (idx, (R, C)) != plan[-1] and V.L.name == "space6" and self.space_fast:
                 quick = True
             elif n and (idx, (R, C)) != plan[-1]:
