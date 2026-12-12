@@ -177,6 +177,16 @@ POINTS = {"base": 10.0, "per_streak": 10.0, "combo": 0.0}   # refined from measu
 # clearing 2+ lines in one move earns a combo bonus on top.
 RULES = {
     "triumph": (3, {"base": 10.0, "per_streak": 10.0, "combo": 0.0}),
+    # Triumph Practice games only (the player plays whole trays there; other Triumph games keep
+    # the rules above). 12-12, simulated 8x8 games, 3 dots (streak ends on the 3rd move in a row
+    # with no clear), points n x (10 + 10 x (streak-1)), 60 trays, 40 games a setting, same deals:
+    # board 5 + look_streak 10 scored 27.9k avg / 5 of 40 stuck vs 16.9k / 14 for the old
+    # one-move-at-a-time play with the base rules (Blitz piece mix), 27.3k / 1 vs 23.0k / 1
+    # (Legends sky8 mix). Look-ahead (look2) settings: 16.7-20.6k / 3-7 stuck; tray play with
+    # the base rules: 14.5k / 21. A second round (look_streak 5/20, board 3/10, keep 2, wider
+    # look) was all within noise of this, so it stays the same as Blitz.
+    "triumph_practice": (3, {"base": 10.0, "per_streak": 10.0, "combo": 0.0, "board": 5.0,
+                             "look_streak": 10.0}),
     # measured from the score screen: 150 a line, 500 a combo, 350 a streak
     "grid10": (1, {"base": 150.0, "per_streak": 350.0, "combo": 500.0}),
     # Blue 8x8 (Block Party): the streak ends if neither of the next 2 moves
@@ -359,6 +369,9 @@ DIST = {
         (1, [(0, 0), (0, 1), (0, 2), (1, 2)]),
     ],
 }
+# Triumph: no trays logged yet - Blitz's Block Party mix stands in (only "triumph_practice"
+# uses a piece mix; the plain "triumph" rules don't look at one)
+DIST["triumph"] = DIST["blue8"]
 _DIST_NOW = None
 
 

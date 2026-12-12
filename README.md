@@ -38,7 +38,7 @@ Durations: `1day`, `3day`, `7day`, `30day`, `lifetime`. Block Bot uses its own k
 |---|---|
 | `bp_vision.py` | Reads the 8x8 board (a cell is filled when it's fully lit; half-lit means a clear animation is playing) and the 3 tray pieces (28 px mini cells). Also detects the lobby with Practice selected, and GAME OVER. |
 | `solver.py` | Bitboard search: every order of the tray pieces and every legal spot, with line clears. Scores line clears, streaks, empty space, roughness, holes, and whether a 3x3 or 1x5 still fits. |
-| `player.py` | Waits for a settled board (unchanged for 0.3 s), plays the best first move, checks the result, and repeats. |
+| `player.py` | Waits for a settled board (unchanged for 0.3 s), plays the best first move, checks the result, and repeats. Triumph **Practice** games (the Practice lobby was on screen within 4 s before the board; no setting) play whole trays back to back with the `triumph_practice` solver rules instead. If pieces stop landing right, it steps down to 0.12 s between pieces, then to waiting for every drop. Every other Triumph game plays one move at a time as before. |
 | `dragmap.json` | Drag calibration. Once lifted, the piece is drawn 120 px above the finger and moves faster than the finger: a finger move of d px moves it d + 0.00049·d·abs(d) px. `player.finger_for` inverts this. |
 | `calib.py` | Re-measures that calibration (hold a piece over a grid of positions). |
 | `app.py` / `start.bat` | The window app. |

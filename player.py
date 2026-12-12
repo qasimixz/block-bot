@@ -116,6 +116,12 @@ class Player:
         self.slow = 0.0                   # 0 = full speed, 1 = slowest (app's Speed slider)
         self.bmode = None                 # Blitz: "streak" or "gem", read once per game
         self.gem_note = ""                # Blitz gem mode: what the last plan knew about gems
+        # Triumph: fast tray play only in Practice games (no setting: told apart by the Practice
+        # lobby showing right before the board). Every other Triumph game plays as before.
+        self.practice = False             # this game was started from Triumph's Practice tab
+        self.lobby_t = None               # last time the Practice lobby was on screen
+        self.away_t = None                # first non-lobby, non-board screen after it
+        self.tri_level = 0                # practice speed: 0 = 0.03 s between drops, 1 = 0.12 s, 2 = wait for each drop
 
     # ------------------------------------------------------------------
     def _read(self) -> V.State:
@@ -545,6 +551,13 @@ class Player:
             self.log(f"  a piece grabbed after the short pause went wrong - thrillz speed level "
                      f"{self.thz_level} ({'waiting out line clears' if self.thz_level == 1 else 'waiting for every drop'})")
 
+    def _tri_slower(self, n_plan: int) -> None:
+        """Triumph Practice: a tray of 2+ pieces didn't land as planned - go one level safer."""
+        if V.L.name == "triumph" and n_plan > 1 and self.tri_level < 2 and self.moves_at_tray > 0:
+            self.tri_level += 1
+            self.log(f"  a piece didn't land right - practice speed level {self.tri_level} "
+                     f"({'0.12 s between pieces' if self.tri_level == 1 else 'waiting for every drop'})")
+
     @staticmethod
     def _nx(x: float) -> int:
         return max(0, min(65535, round(x / V.FW * 65535)))
@@ -591,7 +604,11 @@ class Player:
         self.last_tray = tuple((p.slot, p.cells) for p in st.pieces)
         if V.L.name != "triumph":
             st.dots = self.sim_dots
-        solver.set_rules(V.L.name, self.misses)
+        if V.L.name == "triumph":
+            # (only Practice games get here) the look-ahead planner picked by simulation
+            solver.set_rules("triumph_practice")
+        else:
+            solver.set_rules(V.L.name, self.misses)
         bits = solver.to_bits(st.board)
         solver.GEMS = None
         if V.L.name == "blue8":
@@ -697,6 +714,20 @@ class Player:
                             break
                         time.sleep(0.02)
                     time.sleep(0.08)
+            elif V.L.name == "triumph" and (idx, (R, C)) != plan[-1]:
+                # Triumph Practice: the next piece goes after a short gap; a line clear (the game
+                # ignores drags while it plays) or speed level 2 waits for the board to show the drop.
+                # A tray whose pieces didn't land right steps one level slower (_tri_slower).
+                if not n and self.tri_level < 2:
+                    time.sleep(0.12 if self.tri_level else 0.0)
+                else:
+                    t_end = time.monotonic() + 1.2
+                    while time.monotonic() < t_end and self.running:
+                        s = self._read()
+                        if s.in_game and not s.unsure and solver.to_bits(s.board) == board:
+                            break
+                        time.sleep(0.02)
+                    time.sleep(0.05)
             elif n and (idx, (R, C)) != plan[-1] and V.L.name == "space6" and self.space_fast:
                 quick = True
             elif n and (idx, (R, C)) != plan[-1]:
@@ -738,6 +769,7 @@ class Player:
                 self.space_fast = False
                 self.log("  a piece dropped during a clear didn't land - waiting for clears again")
             self._thz_slower()
+            self._tri_slower(len(plan))
             self.avoid.add(plan[0])
             self.log("  pieces didn't go down - trying other spots")
             self._save_fail(plan_img, st, plan)
@@ -754,6 +786,7 @@ class Player:
                         self.space_fast = False
                         self.log("  a piece dropped during a clear went wrong - waiting for clears again")
                     self._thz_slower()
+                    self._tri_slower(len(plan))
                     self.log(f"  board differs from plan in {bin(got ^ board).count('1')} cells "
                              f"({self.misplaced} this session) - saved to frames/misplaced")
                     try:
@@ -934,6 +967,28 @@ class Player:
         time.sleep(0.06)
         touch.post({"type": "release", "x": x, "y": y})
 
+    PRACTICE_GAP = 4.0                    # s from leaving the Practice lobby to the board
+
+    def _note_screen(self, img, now: float) -> None:
+        """While no board is up: remember when Triumph's Practice lobby was last seen, and when
+        the screen first showed something else after it (another tab, a match screen...)."""
+        try:
+            if V.practice_lobby(img):
+                self.lobby_t, self.away_t = now, None
+            elif self.lobby_t is not None and self.away_t is None:
+                self.away_t = now
+        except Exception:  # noqa: BLE001 - an odd frame just isn't the lobby
+            pass
+
+    def _game_started(self, now: float) -> None:
+        """A new board came up: it's a Practice game only if it followed the Practice lobby
+        straight away (a few seconds of loading). Anything slower or unknown plays as usual."""
+        self.practice = (self.lobby_t is not None and now - self.lobby_t < 30
+                         and (self.away_t is None or now - self.away_t <= self.PRACTICE_GAP))
+        self.lobby_t = self.away_t = None
+        if self.practice:
+            self.log("practice game - playing whole trays (fast)")
+
     def wait_for_game(self) -> bool:
         """Wait until a game board is on screen. On the Triumph lobby it can press
         the free Practice Game button for you; otherwise it just waits for you to
@@ -946,7 +1001,9 @@ class Player:
             now = time.monotonic()
             if img is not None:
                 if V.looks_like_game(V.normalize(img)):
+                    self._game_started(now)
                     return True
+                self._note_screen(img, now)
                 if not said:                        # never taps menus on its own: you start games
                     self.log("watching for a game board - open a game on the phone")
                     said = True
@@ -1033,8 +1090,9 @@ class Player:
             gone_since, said_gone = None, False
             dumped = False
             while self.running:
-                # Triumph: the proven one-move-at-a-time play (scored 14,561); other games: plan the tray
-                if (self.step_one() if V.L.name == "triumph" else self.step()):
+                # Triumph: the proven one-move-at-a-time play (scored 14,561), except Practice games,
+                # which play whole trays like the other games; other games: plan the tray
+                if (self.step_one() if V.L.name == "triumph" and not self.practice else self.step()):
                     idle = 0
                     continue
                 idle += 1
@@ -1045,6 +1103,8 @@ class Player:
                     # board hidden (animation, popup, score screen): never quit on our own -
                     # keep watching and carry on when a board shows up again, until Stop
                     self.watching = True
+                    if img is not None:
+                        self._note_screen(img, time.monotonic())
                     if gone_since is None:
                         gone_since = time.monotonic()
                     elif time.monotonic() - gone_since > 3.0 and not said_gone:
@@ -1063,6 +1123,8 @@ class Player:
                             self.sim_dots = 3
                             self.bmode = None
                             dumped = False
+                        if time.monotonic() - gone_since > 10 or self.lobby_t is not None:
+                            self._game_started(time.monotonic())   # a new game: Practice or not?
                         self.log("board is back - playing")
                     gone_since, said_gone = None, False
             if self.moves and V.L.name == "blue8" and not dumped:
