@@ -241,7 +241,7 @@ class App(ctk.CTk):
         if game == "Words":
             self.player = WP.WordPlayer(self.phone.frame, log=self.log, post=self.phone._post)
             self._set_speed(self.speed.get())
-            self.log("Started (Words): plays every 5x5 letter board that shows up - open a game on the phone")
+            self.log("Started (Words): plays every letter board (5x5 or 4x4) that shows up - open a game on the phone")
             self.bot_thread = threading.Thread(target=self.player.run, daemon=True)
             self.bot_thread.start()
             return

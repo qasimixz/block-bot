@@ -6,6 +6,10 @@ little point number by comparing them with templates in words/templates.npz
 (built by words_templates.py from screen recordings).
 
 A joker tile shows "*" and can stand for any letter.
+
+Two board looks are known (2026-12-15):
+  * "numbers": 5x5 cream tiles, the points as a small number in the top-right corner
+  * "dots":    4x4 light grey tiles, the points as a row of dots under the letter
 """
 from __future__ import annotations
 
@@ -18,8 +22,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, "words", "templates.npz")
-N = 5
-GW, GH = 40, 40                 # normalised glyph size
+N = 5                           # biggest board (5x5); boards can also be 4x4
+SIZES = (5, 4)
+GW, GH = 40, 40                # normalised glyph size
 
 # Scrabble values (matches the numbers on the tiles seen so far)
 VALUES = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -35,6 +40,9 @@ class Board:
     conf: np.ndarray = field(default=None)  # (5, 5) match score 0..1 (1 = perfect)
     digits: list = field(default=None)  # point numbers read off the tiles (0 = none seen)
     boxes: np.ndarray = field(default=None, repr=False)   # (5, 5) tile face boxes (x, y, w, h) or None
+    n: int = N                          # board size (5 or 4)
+    values: np.ndarray = field(default=None)  # (n, n) points of each tile
+    style: str = "numbers"              # "numbers" (5x5 cream) or "dots" (4x4 grey)
 
     @property
     def key(self) -> str:
@@ -43,34 +51,65 @@ class Board:
     def cell(self, r: int, c: int) -> str:
         return self.letters[r][c]
 
+    def _bottom_mid(self) -> tuple:
+        last = self.centers[self.n - 1]
+        return float(np.mean(last[:, 0])), float(np.mean(last[:, 1]))
+
     @property
     def shuffle_btn(self) -> tuple:
-        """Bottom-left power-up (shuffle), measured from a recording: 1.71 tile
-        pitches below the last row's centre, 0.82 pitches left of the middle."""
-        cx, cy = self.centers[N - 1, N // 2]
+        """numbers board: bottom-left power-up, measured from a recording: 1.71 tile
+        pitches below the last row's centre, 0.82 pitches left of the middle.
+        dots board: one round "Reshuffle" button under the middle, ~1.85 pitches
+        below the last row (measured from a screenshot)."""
+        cx, cy = self._bottom_mid()
+        if self.style == "dots":
+            return cx, cy + 1.85 * self.pitch
         return cx - 0.82 * self.pitch, cy + 1.71 * self.pitch
 
     @property
-    def joker_btn(self) -> tuple:
-        cx, cy = self.centers[N - 1, N // 2]
+    def joker_btn(self):
+        """None on the dots board (no joker button seen there)."""
+        if self.style == "dots":
+            return None
+        cx, cy = self._bottom_mid()
         return cx + 0.82 * self.pitch, cy + 1.71 * self.pitch
 
 
 # ---------------------------------------------------------------------------
-def tile_mask(img: np.ndarray) -> np.ndarray:
-    """Cream tile faces: bright and nearly grey (letters are dark navy)."""
+def tile_mask(img: np.ndarray, bright: int = 200) -> np.ndarray:
+    """Tile faces: bright and nearly grey (letters are dark). Cream tiles are
+    brighter than 200; the grey tiles of the dots board (with a darker dome in the
+    middle) need a lower bar."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    return ((hsv[..., 2] > 200) & (hsv[..., 1] < 60)).astype(np.uint8)
+    m = ((hsv[..., 2] > bright) & (hsv[..., 1] < 60)).astype(np.uint8)
+    if bright < 200:
+        # join the dome to the rim around it (one blob per tile, gaps between tiles stay)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return m
 
 
-def find_tiles(img: np.ndarray, need: int = N * N):
-    """Tile face boxes (x, y, w, h) on a 5x5 grid. Returns (grid, pitch) where grid
-    is a 5x5 array of boxes (None where no cream tile is seen: a highlighted tile
-    while a word is being swiped), or (None, 0) if no board is on screen.
-    `need`: how many cream tiles must be seen."""
+def find_tiles(img: np.ndarray, need: Optional[int] = None, missing: int = 0):
+    """Tile face boxes (x, y, w, h) on a 5x5 or 4x4 grid. Returns (grid, pitch)
+    where grid is an n x n array of boxes (None where no tile is seen: a
+    highlighted tile while a word is being swiped), or (None, 0) if no board is on
+    screen. `need`: how many tiles must be seen (old callers, 5x5 only);
+    `missing`: how many tiles may be missing."""
+    if need is not None:
+        return _find_tiles(img, N, need, 200)
+    for n in SIZES:
+        for bright in (200, 165):
+            grid, pitch = _find_tiles(img, n, n * n - missing, bright)
+            if grid is not None:
+                return grid, pitch
+    return None, 0.0
+
+
+def _find_tiles(img: np.ndarray, N: int, need: int, bright: int):
     W = img.shape[1]
     lo, hi = 0.13 * W, 0.20 * W           # tile face ~97 px on a 590-wide screen
-    n, lab, stats, cent = cv2.connectedComponentsWithStats(tile_mask(img))
+    if N < 5:
+        hi = 0.26 * W                     # 4x4 tiles may be bigger
+    n, lab, stats, cent = cv2.connectedComponentsWithStats(tile_mask(img, bright))
     boxes = []
     for i in range(1, n):
         x, y, w, h, a = stats[i]
@@ -140,11 +179,53 @@ def _norm_glyph(bw: np.ndarray, gw: int = GW, gh: int = GH) -> Optional[np.ndarr
     return out
 
 
-def glyphs(img: np.ndarray, box) -> tuple:
-    """(letter glyph, digit glyph) of one tile face, normalised; either may be None."""
+def count_dots(img: np.ndarray, box) -> int:
+    """Points shown as a row of small dots under the letter (dots board). 0 = none."""
+    x, y, w, h = box
+    face = cv2.cvtColor(img[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    y0, y1, x0, x1 = int(h * 0.68), int(h * 0.92), int(w * 0.15), int(w * 0.85)
+    band = (face[y0:y1, x0:x1] < 150).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(band)
+    bh, bw = band.shape
+    dots = 0
+    for i in range(1, n):
+        bx, by, ww, hh, a = st[i]
+        if a < 2 or hh > 0.10 * h or by == 0 or by + hh >= bh:
+            continue                      # specks, the letter's foot, the tile's edge
+        # dots that run together (small picture) make one strip: k dots of size d
+        # with gaps of about d are (2k - 1) d wide
+        dots += max(1, int(round((ww / max(hh, 1) + 1) / 2)))
+    return dots
+
+
+def _dots_style(img: np.ndarray, box) -> bool:
+    """A tile of the dots board: nothing in the top-right corner, dots underneath."""
+    x, y, w, h = box
+    face = cv2.cvtColor(img[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    corner = face[int(h * 0.08):int(h * 0.30), int(w * 0.72):int(w * 0.92)] < 150   # inside the rounded corner
+    return corner.mean() < 0.02 and count_dots(img, box) > 0
+
+
+def glyphs(img: np.ndarray, box, dots: bool = False) -> tuple:
+    """(letter glyph, digit glyph) of one tile face, normalised; either may be None.
+    dots: a dots-board tile (letter in the middle, dots under it, no number)."""
     x, y, w, h = box
     face = cv2.cvtColor(img[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
     dark = (face < 150).astype(np.uint8)
+    if dots:
+        letter = dark.copy()
+        letter[int(h * 0.68):, :] = 0
+        letter[:int(h * 0.10), :] = 0
+        letter[:, :int(w * 0.10)] = 0
+        letter[:, int(w * 0.90):] = 0
+        n, lab, st, _ = cv2.connectedComponentsWithStats(letter)
+        keep = np.zeros_like(letter)
+        if n > 1:
+            big = st[1:, cv2.CC_STAT_AREA].max()
+            for i in range(1, n):
+                if st[i, cv2.CC_STAT_AREA] >= max(4, 0.15 * big):
+                    keep[lab == i] = 1
+        return _norm_glyph(keep), None
     # the point number sits in the top-right corner
     dx0, dy1 = int(w * 0.76), int(h * 0.30)
     digit = dark[:dy1, dx0:].copy()
@@ -230,11 +311,18 @@ def classify(letter_g, digit_g) -> tuple:
     return best, float(s[order[0]]), dig
 
 
-def read_board(img: np.ndarray, need: int = N * N) -> Optional[Board]:
-    grid, pitch = find_tiles(img, need)
+def read_board(img: np.ndarray, need: Optional[int] = None, missing: int = 0) -> Optional[Board]:
+    """need: old 5x5-only callers (how many tiles must be seen); missing: how many
+    tiles may be missing (a joker tile that isn't cream)."""
+    grid, pitch = find_tiles(img, need, missing) if need is not None else find_tiles(img, missing=missing)
     if grid is None:
         return None
+    N = grid.shape[0]
+    seen = [grid[r, c] for r in range(N) for c in range(N) if grid[r, c] is not None]
+    n_dots = sum(_dots_style(img, b) for b in seen)
+    style = "dots" if n_dots * 2 > len(seen) else "numbers"
     letters, conf, digs = [], np.zeros((N, N)), []
+    values = np.zeros((N, N), dtype=int)
     centers = np.zeros((N, N, 2))
     # centres of missing (highlighted) tiles come from their row/column neighbours
     for r in range(N):
@@ -245,10 +333,17 @@ def read_board(img: np.ndarray, need: int = N * N) -> Optional[Board]:
                 row += "?"
                 drow.append(0)
                 continue
-            lg, dg = glyphs(img, b)
-            ch, s, d = classify(lg, dg)
-            if dg is None and ch != "*" and s < 0.75:
-                ch = "*"            # every letter tile has a point number; the joker has none (assumed)
+            if style == "dots":
+                lg, _ = glyphs(img, b, dots=True)
+                ch, s, _ = classify(lg, None)
+                d = count_dots(img, b)
+                values[r, c] = d if d else 1
+            else:
+                lg, dg = glyphs(img, b)
+                ch, s, d = classify(lg, dg)
+                if dg is None and ch != "*" and s < 0.75:
+                    ch = "*"        # every letter tile has a point number; the joker has none (assumed)
+                values[r, c] = VALUES.get(ch, 0)
             row += ch
             conf[r, c] = s
             drow.append(d)
@@ -261,7 +356,7 @@ def read_board(img: np.ndarray, need: int = N * N) -> Optional[Board]:
                 xs = [centers[rr, c, 0] for rr in range(N) if grid[rr, c] is not None]
                 ys = [centers[r, cc, 1] for cc in range(N) if grid[r, cc] is not None]
                 centers[r, c] = (np.mean(xs) if xs else 0, np.mean(ys) if ys else 0)
-    return Board(letters, centers, pitch, conf, digs, grid)
+    return Board(letters, centers, pitch, conf, digs, grid, N, values, style)
 
 
 def font_made() -> set:
@@ -275,8 +370,8 @@ def draw(img: np.ndarray, board: Optional[Board], path=None) -> np.ndarray:
     out = img.copy()
     if board is None:
         return out
-    for r in range(N):
-        for c in range(N):
+    for r in range(board.n):
+        for c in range(board.n):
             x, y = board.centers[r, c]
             col = (0, 200, 0) if board.conf is None or board.conf[r, c] > 0.6 else (0, 0, 255)
             cv2.putText(out, board.letters[r][c], (int(x) - 12, int(y) - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
@@ -290,10 +385,10 @@ def draw(img: np.ndarray, board: Optional[Board], path=None) -> np.ndarray:
 if __name__ == "__main__":
     import sys
     for p in sys.argv[1:]:
-        b = read_board(cv2.imread(p), need=20)
+        b = read_board(cv2.imread(p))
         if b is None:
             print(p, "no board")
             continue
-        print(p)
-        for r in range(N):
+        print(p, f"{b.n}x{b.n} {b.style}")
+        for r in range(b.n):
             print("  ", b.letters[r], " ".join(f"{v:.2f}" for v in b.conf[r]), b.digits[r])

@@ -1,4 +1,4 @@
-"""Plays the 5x5 word game: read the letters, find the best word, swipe it, repeat.
+"""Plays the word game (5x5 or 4x4 board): read the letters, find the best word, swipe it, repeat.
 
     python words_player.py          # plays the game on screen (screen server must be running)
 
@@ -91,14 +91,14 @@ class WordPlayer:
         _, img = self.frame_fn()
         return img
 
-    def _read(self, need: int = 25):
+    def _read(self):
         img = self._frame()
         if img is None:
             return None, None
-        b = WV.read_board(img, need)
-        if b is not None and need < 25 and self.joker_on_board:
+        b = WV.read_board(img, missing=1 if self.joker_on_board else 0)
+        if b is not None and self.joker_on_board:
             # a joker tile that isn't cream: the one tile that's missing
-            miss = [(r, c) for r in range(WV.N) for c in range(WV.N) if b.boxes[r, c] is None]
+            miss = [(r, c) for r in range(b.n) for c in range(b.n) if b.boxes[r, c] is None]
             if len(miss) == 1:
                 r, c = miss[0]
                 b.letters[r] = b.letters[r][:c] + "*" + b.letters[r][c + 1:]
@@ -111,7 +111,7 @@ class WordPlayer:
         t_end = time.monotonic() + timeout
         prev, since = None, 0.0
         while self.running and time.monotonic() < t_end:
-            b, img = self._read(24 if self.joker_on_board else 25)
+            b, img = self._read()
             now = time.monotonic()
             if b is None or "?" in b.key:
                 prev = None
@@ -170,7 +170,7 @@ class WordPlayer:
         while time.monotonic() - t0 < timeout:
             if not self.running:
                 return None
-            b, _ = self._read(24 if self.joker_on_board else 25)
+            b, _ = self._read()
             now = time.monotonic()
             if b is None or "?" in b.key:
                 prev = None
@@ -189,6 +189,8 @@ class WordPlayer:
     def _learn(self, board: WV.Board, path: list, img) -> None:
         """The game took the word, so its letters were read right: keep real
         pictures of letters that so far only had a font-made template."""
+        if board.style == "dots":
+            return                  # the letter pictures are built from the 5x5 tiles' look
         made = WV.font_made()
         os.makedirs(LEARNED, exist_ok=True)
         have = {}
@@ -216,6 +218,8 @@ class WordPlayer:
             dig = board.digits[r][c] if board.digits else 0
             if board.conf is not None and board.conf[r, c] < 0.6:
                 return False
+            if board.style == "dots":
+                continue            # dots board: no number to check the letter against
             if not dig or WV.VALUES.get(ch) != dig:
                 return False
         return True
@@ -229,7 +233,7 @@ class WordPlayer:
             cv2.imwrite(os.path.join(d, k + ".png"), img)
             with open(os.path.join(d, k + ".txt"), "w") as f:
                 f.write(f"word {move.word} path {move.path}\n")
-                for r in range(WV.N):
+                for r in range(board.n):
                     f.write(f"{board.letters[r]}  conf {' '.join(f'{v:.2f}' for v in board.conf[r])}"
                             f"  digits {board.digits[r]}\n")
             for old in sorted(os.listdir(d))[:-80]:
@@ -300,7 +304,10 @@ class WordPlayer:
         self.last_seen = now
         d = dictionary(self.log)
         skip = self.played | self.skip
-        moves = WS.all_moves(b.letters, d, skip)
+        moves = WS.all_moves(b.letters, d, skip, b.values)
+        if b.style == "dots":
+            # 4x4 dots board: only 3-5 letter words (the user's ask, 2026-12-15)
+            moves = [m for m in moves if 3 <= len(m.word) <= 5]
         if self.game_fails:
             # a word was turned down this game (and each one costs points): from now on only
             # words whose every tile was read clearly and agrees with its point number
@@ -313,9 +320,9 @@ class WordPlayer:
             self.joker_on_board = "*" in b.key
 
         # joker: a much bigger word, or late in the game
-        if self.use_joker and self.jokers > 0 and not self.joker_on_board and (
+        if self.use_joker and self.jokers > 0 and not self.joker_on_board and b.joker_btn is not None and (
                 best_sc < 20 or elapsed > self.JOKER_LATE):
-            j = WS.best_with_joker(b.letters, d, skip)
+            j = WS.best_with_joker(b.letters, d, skip, b.values)
             if j and j.sub and (j.score >= best_sc + self.JOKER_GAIN
                                 or (elapsed > self.JOKER_LATE and j.score > best_sc)):
                 self.log(f"joker would make {j.word} ({j.score}) vs {best.word if best else '-'} ({best_sc})")

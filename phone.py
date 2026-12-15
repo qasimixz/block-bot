@@ -229,6 +229,70 @@ class Phone:
                     pass
             self.log("phone tunnel rebuilt")
 
+    # -- firewall -------------------------------------------------------
+    FW_RULE = "Block Bot phone video"
+
+    @staticmethod
+    def _listener_exe() -> str:
+        """The python.exe that actually opens the video socket (in a venv the
+        Scripts\\python.exe launcher hands over to the base python.exe)."""
+        exe = getattr(sys, "_base_executable", "") or sys.executable
+        if exe.lower().endswith("pythonw.exe"):
+            exe = exe[:-len("pythonw.exe")] + "python.exe"
+        return os.path.abspath(exe)
+
+    @staticmethod
+    def _ps(script: str, timeout: float = 60):
+        return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
+                              text=True, errors="replace", timeout=timeout,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def firewall_ok(self) -> bool:
+        """Does our firewall rule exist for this python.exe?"""
+        try:
+            r = self._ps(f"(Get-NetFirewallRule -DisplayName '{self.FW_RULE}' -ErrorAction SilentlyContinue "
+                         "| Get-NetFirewallApplicationFilter).Program", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return True        # can't tell - don't nag
+        exe = self._listener_exe().lower()
+        return any(line.strip().lower() == exe for line in r.stdout.splitlines())
+
+    def ensure_firewall(self) -> None:
+        """The phone sends its screen as UDP packets over the USB link. Windows
+        Firewall drops those unless python.exe is allowed in: on a new PC (or a new
+        unzip folder) the 'allow access' pop-up was never answered, or was
+        cancelled, which even adds a Block rule. Add one narrow Allow rule (UDP,
+        this python.exe, only from the phone link's fd00::/8 addresses) and drop
+        Block rules for this exact python.exe. Asks for admin once."""
+        if os.name != "nt" or self.firewall_ok():
+            return
+        exe = self._listener_exe().replace("'", "''")
+        script = (
+            f"$p = '{exe}'\n"
+            f"Get-NetFirewallRule -DisplayName '{self.FW_RULE}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n"
+            "Get-NetFirewallApplicationFilter | Where-Object { $_.Program -ieq $p } | Get-NetFirewallRule "
+            "| Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule\n"
+            f"New-NetFirewallRule -DisplayName '{self.FW_RULE}' -Direction Inbound -Action Allow -Program $p "
+            "-Protocol UDP -RemoteAddress fd00::/8 -Profile Any "
+            "-Description 'Lets the iPhone screen picture (USB link) reach Block Bot.' | Out-Null\n"
+        )
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        self.log("letting the phone picture through Windows Firewall - approve the Windows admin prompt")
+        import ctypes
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe",
+                                                 f"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden "
+                                                 f"-EncodedCommand {enc}", None, 0)
+        if rc <= 32:          # prompt declined or failed
+            self.log("firewall not changed - if no picture shows, allow Python in Windows Firewall")
+            return
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 60:
+            time.sleep(2)
+            if self.firewall_ok():
+                self.log("firewall ready")
+                return
+        self.log("firewall not changed - if no picture shows, allow Python in Windows Firewall")
+
     def start_server(self, udid: str = "") -> None:
         """Video-only screen server over the admin tunnel (see screen_server.py)."""
         here = os.path.dirname(os.path.abspath(__file__))
@@ -286,6 +350,10 @@ class Phone:
             self.connecting = False
 
     def _connect(self) -> None:
+        try:
+            self.ensure_firewall()
+        except Exception as e:  # noqa: BLE001 - never block connecting on this
+            self.log(f"firewall check skipped ({e})")
         if self.server_reachable():
             self.log("screen server already running - using it")
         else:
@@ -308,7 +376,8 @@ class Phone:
             self.start_server(self.ensure_tunnel())
         if self.frame()[1] is None:
             self.stop()
-            raise RuntimeError("still no picture from the phone - unplug it, plug it back in, and press Connect")
+            raise RuntimeError("still no picture from the phone - unplug it, plug it back in, and press Connect "
+                               "(and stop any AirPlay / screen mirroring on the phone)")
         self.warm_up()
         self.log("connected - ready")
 

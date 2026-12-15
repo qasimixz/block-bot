@@ -1,4 +1,4 @@
-"""Finds the best word on a 5x5 letter board.
+"""Finds the best word on a 5x5 (or 4x4) letter board.
 
 A word is a path of touching tiles (sideways or diagonal), each tile used once.
 Score (seen in the game): sum of the tiles' points x a length bonus
@@ -27,9 +27,21 @@ MIN_LEN = 3
 MAX_LEN = 12
 ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-NEIGH = {(r, c): [(r + dr, c + dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1)
-                  if (dr or dc) and 0 <= r + dr < N and 0 <= c + dc < N]
-         for r in range(N) for c in range(N)}
+def _neigh(n: int) -> dict:
+    return {(r, c): [(r + dr, c + dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                     if (dr or dc) and 0 <= r + dr < n and 0 <= c + dc < n]
+            for r in range(n) for c in range(n)}
+
+
+NEIGHS = {n: _neigh(n) for n in (4, 5)}
+NEIGH = NEIGHS[N]
+
+
+def _points(board: list, values) -> list:
+    """Points of each tile: the board's own (dots board) or the letter values."""
+    if values is not None:
+        return [[int(values[r][c]) for c in range(len(board))] for r in range(len(board))]
+    return [[VALUES.get(ch, 0) for ch in row] for row in board]
 
 
 def mult(n: int) -> int:
@@ -84,10 +96,14 @@ class Dictionary:
         return w in self.words and w not in self.rejected
 
 
-def all_moves(board: list, d: Dictionary, skip=frozenset()) -> list:
-    """Every playable word (best path for each), best first. board: 5 strings."""
+def all_moves(board: list, d: Dictionary, skip=frozenset(), values=None) -> list:
+    """Every playable word (best path for each), best first. board: 5 (or 4) strings;
+    values: points of each tile (default: the letter values)."""
     best: dict = {}
     pre, words = d.prefixes, d.words
+    N = len(board)
+    NEIGH = NEIGHS[N]
+    pv = _points(board, values)
 
     def dfs(r, c, s, pts, path, used):
         ch = board[r][c]
@@ -96,7 +112,7 @@ def all_moves(board: list, d: Dictionary, skip=frozenset()) -> list:
         letters = ALPHA if ch == "*" else ch
         for L in letters:
             w = s + L
-            p = pts + VALUES[ch]
+            p = pts + pv[r][c]
             if len(w) >= MIN_LEN and w in words:
                 sc = p * mult(len(w))
                 if w not in skip and w not in d.rejected and (w not in best or best[w].score < sc):
@@ -114,18 +130,21 @@ def all_moves(board: list, d: Dictionary, skip=frozenset()) -> list:
     return sorted(best.values(), key=lambda m: (-m.score, len(m.word)))
 
 
-def best_with_joker(board: list, d: Dictionary, skip=frozenset()):
+def best_with_joker(board: list, d: Dictionary, skip=frozenset(), values=None):
     """Best word if one tile (any) were turned into a joker. One search where, at
     most once per path, a tile may be read as any other letter."""
     best = None
     pre, words = d.prefixes, d.words
+    N = len(board)
+    NEIGH = NEIGHS[N]
+    pv = _points(board, values)
 
     def dfs(r, c, s, pts, path, used, sub):
         nonlocal best
         ch = board[r][c]
         if ch == "?":
             return
-        options = [(ch, VALUES[ch], sub)]
+        options = [(ch, pv[r][c], sub)]
         if sub is None and ch != "*":
             options += [(L, 0, ((r, c), L)) for L in ALPHA]
         for L, v, sb in options:
