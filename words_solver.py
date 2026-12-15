@@ -17,7 +17,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from words_vision import N, VALUES
+from words_vision import N, VALUES, tile_letters
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORDLIST = os.path.join(HERE, "words", "sowpods.txt")
@@ -109,7 +109,7 @@ def all_moves(board: list, d: Dictionary, skip=frozenset(), values=None) -> list
         ch = board[r][c]
         if ch == "?":
             return
-        letters = ALPHA if ch == "*" else ch
+        letters = ALPHA if ch == "*" else [tile_letters(ch)]
         for L in letters:
             w = s + L
             p = pts + pv[r][c]
@@ -144,7 +144,7 @@ def best_with_joker(board: list, d: Dictionary, skip=frozenset(), values=None):
         ch = board[r][c]
         if ch == "?":
             return
-        options = [(ch, pv[r][c], sub)]
+        options = [(tile_letters(ch), pv[r][c], sub)]
         if sub is None and ch != "*":
             options += [(L, 0, ((r, c), L)) for L in ALPHA]
         for L, v, sb in options:

@@ -273,7 +273,7 @@ class WordPlayer:
                  "(tell Claude what the screen did)")
         return False
 
-    def use_shuffle(self, board: WV.Board, img) -> bool:
+    def do_shuffle(self, board: WV.Board, img) -> bool:
         x, y = board.shuffle_btn
         self.log("shuffle: board has no good words")
         self.tap(x, y, img)
@@ -330,7 +330,7 @@ class WordPlayer:
                 return
 
         if self.use_shuffle and self.shuffles > 0 and best_sc < self.SHUFFLE_BELOW:
-            self.use_shuffle(b, img)
+            self.do_shuffle(b, img)
             return
         if best is None:
             time.sleep(0.3)

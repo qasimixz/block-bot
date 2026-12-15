@@ -30,6 +30,12 @@ GW, GH = 40, 40                # normalised glyph size
 VALUES = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                   [1, 3, 3, 2, 1, 4, 2, 4, 1, 8, 5, 1, 3, 1, 1, 3, 10, 1, 1, 1, 1, 4, 4, 8, 4, 10]))
 VALUES["*"] = 0
+VALUES["q"] = 10                # "q" on a board = the "Qu" tile (two letters, one tile)
+
+
+def tile_letters(ch: str) -> str:
+    """The letters a board cell stands for ("q" is the Qu tile)."""
+    return "QU" if ch == "q" else ch
 
 
 @dataclass
@@ -198,6 +204,21 @@ def count_dots(img: np.ndarray, box) -> int:
     return dots
 
 
+QU = "QU"          # glyphs() says so for the dots board's "Qu" tile (stored as "q" on the board)
+
+
+def _is_qu(stats) -> bool:
+    """The "Qu" tile: a capital Q with a shorter lowercase u to its right
+    (seen 2026-12-15: Q 26 px tall, u 20 px, its top 6 px lower). No capital
+    letter of this font is two side-by-side blobs like that."""
+    blobs = [s for s in stats if s[4] >= 15]
+    if len(blobs) != 2:
+        return False
+    a, b = sorted(blobs, key=lambda s: s[0])        # left, right
+    return (b[0] >= a[0] + 0.7 * a[2] and 0.5 * a[3] <= b[3] <= 0.88 * a[3]
+            and b[1] >= a[1] + 0.12 * a[3])
+
+
 def _dots_style(img: np.ndarray, box) -> bool:
     """A tile of the dots board: nothing in the top-right corner, dots underneath."""
     x, y, w, h = box
@@ -225,6 +246,8 @@ def glyphs(img: np.ndarray, box, dots: bool = False) -> tuple:
             for i in range(1, n):
                 if st[i, cv2.CC_STAT_AREA] >= max(4, 0.15 * big):
                     keep[lab == i] = 1
+            if _is_qu(st[1:]):
+                return QU, None
         return _norm_glyph(keep), None
     # the point number sits in the top-right corner
     dx0, dy1 = int(w * 0.76), int(h * 0.30)
@@ -335,7 +358,10 @@ def read_board(img: np.ndarray, need: Optional[int] = None, missing: int = 0) ->
                 continue
             if style == "dots":
                 lg, _ = glyphs(img, b, dots=True)
-                ch, s, _ = classify(lg, None)
+                if isinstance(lg, str) and lg == QU:
+                    ch, s = "q", 0.9          # "q" = the two letters QU on one tile
+                else:
+                    ch, s, _ = classify(lg, None)
                 d = count_dots(img, b)
                 values[r, c] = d if d else 1
             else:
@@ -374,7 +400,7 @@ def draw(img: np.ndarray, board: Optional[Board], path=None) -> np.ndarray:
         for c in range(board.n):
             x, y = board.centers[r, c]
             col = (0, 200, 0) if board.conf is None or board.conf[r, c] > 0.6 else (0, 0, 255)
-            cv2.putText(out, board.letters[r][c], (int(x) - 12, int(y) - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
+            cv2.putText(out, tile_letters(board.letters[r][c]).capitalize(),(int(x) - 12, int(y) - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
     if path:
         pts = [tuple(int(v) for v in board.centers[r, c]) for r, c in path]
         for a, b in zip(pts, pts[1:]):
